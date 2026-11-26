@@ -21,7 +21,18 @@ import cdr
 from cdrapi.users import Session
 from cdrapi import db
 
+POSTGRES = "DRIVER={PostgreSQL Unicode};SERVER=127.0.0.1;PORT=5432;DATABASE=cdr;UID=postgres;PWD=QsRMuos53ABMdpwCscf8"
+import pyodbc
 
+# def _show_connections(label):
+#     conn = pyodbc.connect(POSTGRES)
+#     cursor = conn.cursor()
+#     cursor.execute("SELECT COuNT(*) FROM pg_stat_activity"
+#                    " WHERE usename = 'cdrsqlaccount'")
+#     count = cursor.fetchone()[0]
+#     conn.close()
+#     print(f"{label}: {count} open cdrsqlaccount connections")
+# _show_connections("top of script")
 class Tests(unittest.TestCase):
     USERNAME = "tester"
     REMOTE = os.environ.get("TEST_MODE") == "remote"
@@ -29,6 +40,7 @@ class Tests(unittest.TestCase):
     TIER = TEST_TIER or REMOTE and cdr.Tier().name or None
 
     def setUp(self):
+        # _show_connections("\ntop of setUp()")
         password = cdr.getpw(self.USERNAME)
         opts = dict(comment="unit testing", tier=self.TIER, password=password)
         self.logger = cdr.Logging.get_logger("unit-tests")
@@ -64,14 +76,18 @@ class Tests(unittest.TestCase):
             changed = True
         if changed:
             cdr.putGroup(Tests.session, name, group, tier=self.TIER)
+        # _show_connections("end of setUp()")
 
 
     def tearDown(self):
+        # _show_connections("top of tearDown()")
         try:
             cdr.logout(self.session, tier=self.TIER)
         except Exception as e:
             print(f"session={self.session} tier={self.TIER}")
             print(e)
+        Tests.session = None
+        # _show_connections("bottom of tearDown()")
 
     @staticmethod
     def make_password(length=16):
@@ -89,8 +105,10 @@ if FULL:
     class _01SessionTests___(Tests):
 
         def test_01_login_______(self):
+            # _show_connections("top of test_01")
             opts = dict(comment="unit testing", tier=self.TIER)
             password = cdr.getpw(self.USERNAME)
+            # _show_connections("after cdr.getpw")
             if self.TIER:
                 try:
                     test = self.assertRaisesRegex
@@ -98,13 +116,16 @@ if FULL:
                     test = self.assertRaisesRegexp
                 with test(Exception, "Unauthorized"):
                     cdr.login(self.USERNAME, password, **opts)
+                    # _show_connections("after network login")
                 opts["password"] = password
                 session = Session.create_session(self.USERNAME, **opts)
             else:
                 session = cdr.login(self.USERNAME, password, **opts)
+                # _show_connections("after local login")
             self.__class__.session2 = session
             self.assertEqual(len(self.__class__.session2.name), 32)
             self.assertTrue(self.__class__.session2.active)
+            # _show_connections("top of test_01")
 
         def test_02_logout______(self):
             self.assertTrue(self.__class__.session2.active)
@@ -124,25 +145,8 @@ if FULL:
     class _02PermissionTests(Tests):
 
         def delete_action(self, name, **opts):
-            disable = "ALTER TABLE {} NOCHECK CONSTRAINT ALL"
-            enable = "ALTER TABLE {} WITH CHECK CHECK CONSTRAINT ALL"
-            conn = db.connect(tier=opts.get("tier"))
-            cursor = conn.cursor()
-            fk_tables = (
-                "audit_trail",
-                "audit_trail_added_action",
-                "external_map_usage",
-                "grp_action"
-            )
-            try:
-                for table in fk_tables:
-                    cursor.execute(disable.format(table))
-                conn.commit()
-                cdr.delAction(self.session, name, **opts)
-            finally:
-                for table in fk_tables:
-                    cursor.execute(enable.format(table))
-                conn.commit()
+            """Disabling/enabling foreign-key checks not available in pgsql"""
+            cdr.delAction(self.session, name, **opts)
 
         def test_04_can_do______(self):
             opts = dict(tier=self.TIER)
@@ -273,13 +277,16 @@ if FULL:
         def __fix_xxtest_schema(self):
             with open(f"{self.TEST_DIR}/xxtest.xsd", encoding="utf-8") as fp:
                 xsd = fp.read().strip()
-            cursor = db.connect(tier=self.TIER).cursor()
+            conn = db.connect(tier=self.TIER)
+            cursor = conn.cursor()
             query = db.Query("document", "id", "xml")
             query.where("title = 'xxtest.xml'")
             row = query.execute(cursor).fetchone()
             if row:
                 id, xml = row
                 if xml.strip() == xsd:
+                    cursor.close()
+                    conn.close()
                     return
                 opts = dict(checkout="Y", tier=self.TIER, getObject=True)
                 doc = cdr.getDoc(self.session, id, **opts)
@@ -290,13 +297,16 @@ if FULL:
                 ctrl = {"DocTitle": "xxtest.xml"}
                 doc = cdr.makeCdrDoc(xsd, "schema", None, ctrl)
                 cdr.addDoc(self.session, doc=doc, check_in="Y", tier=self.TIER)
+            cursor.close()
+            conn.close()
 
         def test_16_add_doctype_(self):
             query = db.Query("document d", "d.id")
             query.join("doc_type t", "t.id = d.doc_type")
             query.where(query.Condition("d.title", "dada.xml"))
             query.where(query.Condition("t.name", "schema"))
-            cursor = db.connect(tier=self.TIER).cursor()
+            conn = db.connect(tier=self.TIER)
+            cursor = conn.cursor()
             for row in query.execute(cursor).fetchall():
                 cdr.delDoc(self.session, row.id, tier=self.TIER)
             with open(f"{self.TEST_DIR}/dada.xsd", encoding="utf-8") as fp:
@@ -313,6 +323,8 @@ if FULL:
             # pylint: disable-next=no-member
             self.assertEqual(response.format, "xml")
             self.assertEqual(response.comment, comment)
+            cursor.close()
+            conn.close()
 
         def test_17_get_doctypes(self):
             types = cdr.getDoctypes(self.session, tier=self.TIER)
@@ -359,9 +371,12 @@ if FULL:
                 query.join("doc_type t", "t.id = d.doc_type")
                 query.where(query.Condition("d.title", "dada.xml"))
                 query.where(query.Condition("t.name", "schema"))
-                cursor = db.connect(tier=self.TIER).cursor()
+                conn = db.connect(tier=self.TIER)
+                cursor = conn.cursor()
                 for row in query.execute(cursor).fetchall():
                     cdr.delDoc(self.session, row.id, tier=self.TIER)
+                cursor.close()
+                conn.close()
 
         def test_22_get_css_____(self):
             files = cdr.getCssFiles(self.session, tier=self.TIER)
@@ -372,7 +387,6 @@ if FULL:
 
     class _05DocumentTests__(Tests):
 
-        CURSOR = db.connect(tier=Tests.TIER).cursor()
         LABEL = "Test Label"
         COMMENT = "Test comment"
         BREAST_CANCER = "38832"
@@ -477,6 +491,8 @@ if FULL:
             delete = "DELETE FROM external_map WHERE id = ?"
             cursor.execute(delete, (mapping_id,))
             conn.commit()
+            cursor.close()
+            conn.close()
 
         def test_30_lock_doc____(self):
             ctrl = dict(DocTitle="lock test")
@@ -503,7 +519,11 @@ if FULL:
             self.assertIsNone(result)
             query = db.Query("version_label", "comment")
             query.where(query.Condition("name", self.LABEL))
-            row = query.execute(self.CURSOR).fetchone()
+            conn = db.connect(tier=Tests.TIER)
+            cursor = conn.cursor()
+            row = query.execute(cursor).fetchone()
+            cursor.close()
+            conn.close()
             self.assertEqual(row.comment, self.COMMENT)
 
         def test_33_label_doc___(self):
@@ -545,8 +565,12 @@ if FULL:
             self.assertIsNone(result)
             query = db.Query("version_label", "comment")
             query.where(query.Condition("name", self.LABEL))
-            row = query.execute(self.CURSOR).fetchone()
+            conn = db.connect(tier=Tests.TIER)
+            cursor = conn.cursor()
+            row = query.execute(cursor).fetchone()
             self.assertIsNone(row)
+            cursor.close()
+            conn.close()
             cdr.delDoc(self.session, self.__class__.doc_id, tier=self.TIER)
 
         def test_36_set_doc_stat(self):
@@ -566,12 +590,15 @@ if FULL:
             self.assertEqual(status, "I")
             query = db.Query("audit_trail", "COUNT(*) AS n")
             query.where(query.Condition("document", doc_id))
-            cursor = db.connect(tier=self.TIER).cursor()
+            conn = db.connect(tier=self.TIER)
+            cursor = conn.cursor()
             self.assertEqual(query.execute(cursor).fetchone().n, 2)
             query = db.Query("audit_trail_added_action", "COUNT(*) AS n")
             query.where(query.Condition("document", doc_id))
             self.assertEqual(query.execute(cursor).fetchone().n, 1)
             cdr.delDoc(self.session, doc_id, tier=self.TIER)
+            cursor.close()
+            conn.close()
 
         def test_37_update_title(self):
             with open("{}/{}".format(self.TEST_DIR, "004.xml"), "rb") as fp:
@@ -588,6 +615,8 @@ if FULL:
                 doc = cdr.makeCdrDoc(filter1, "Filter", None, ctrl)
                 doc_id = cdr.addDoc(self.session, doc=doc, tier=self.TIER)
                 self.logger.info("test 37 new doc_id=%r", doc_id)
+                if not isinstance(doc_id, str):
+                    doc_id = doc_id.decode("utf-8")
                 self.assertTrue(doc_id.startswith("CDR"))
                 filter_id = int(doc_id[3:])
                 update = "UPDATE doc_type SET title_filter = ? WHERE name = ?"
@@ -620,6 +649,8 @@ if FULL:
             title = query.execute(cursor).fetchone().title
             self.assertEqual(title, "Modified title for gimte")
             cdr.delDoc(self.session, doc_id, tier=self.TIER)
+            cursor.close()
+            conn.close()
 
         def test_38_english_map_(self):
             name = u"immunological adjuvant"
@@ -722,13 +753,16 @@ if FULL:
             sql = "UPDATE pub_proc SET status = 'Failure' WHERE id = ?"
             cursor.execute(sql, (int(job_id),))
             conn.commit()
+            cursor.close()
+            conn.close()
 
         def test_43_mailrcleanup(self):
             cdr.mailerCleanup(self.session, tier=self.TIER)
             query = db.Query("pub_proc", "id").limit(2)
             query.where("status = 'Failure'")
-            query.where("output_dir LIKE 'd:/cdr/Output/Mailer%'")
-            cursor = db.connect(tier=self.TIER).cursor()
+            query.where("output_dir ILIKE '%Output/Mailer%'")
+            conn = db.connect(tier=self.TIER)
+            cursor = conn.cursor()
             failed_jobs = [row.id for row in query.execute(cursor).fetchall()]
             ctrl = dict(DocTitle="mailer cleanup test")
             template = "<Mailer><JobId>{}</JobId></Mailer>"
@@ -750,6 +784,8 @@ if FULL:
             self.assertTrue(len(errors) == 1)
             self.assertTrue("checked out by another user" in errors[0])
             cdr.delDoc(self.session, will_fail, tier=self.TIER)
+            cursor.close()
+            conn.close()
 
     class _06FilterTests____(Tests):
         num_filters = 3
@@ -837,17 +873,21 @@ if FULL:
             query = db.Query("query_term_pub", "doc_id")
             query.where("path = '/Term/TermType/TermTypeName'")
             query.where("value = 'Semantic type'")
-            cursor = db.connect(tier=self.TIER).cursor()
+            conn = db.connect(tier=self.TIER)
+            cursor = conn.cursor()
             if semantic_type:
-                return query.limit(1).execute(cursor).fetchone().doc_id
-            sub_query = query
-            query = db.Query("document d", "d.id")
-            query.join("doc_type t", "t.id = d.doc_type")
-            query.join("pub_proc_cg c", "c.id = d.id")
-            query.where("t.name = 'Term'")
-            query.where(query.Condition("d.id", sub_query, "NOT IN"))
-            cursor = db.connect(tier=self.TIER).cursor()
-            return query.limit(1).execute(cursor).fetchone().id
+                doc_id = query.limit(1).execute(cursor).fetchone().doc_id
+            else:
+                sub_query = query
+                query = db.Query("document d", "d.id")
+                query.join("doc_type t", "t.id = d.doc_type")
+                query.join("pub_proc_cg c", "c.id = d.id")
+                query.where("t.name = 'Term'")
+                query.where(query.Condition("d.id", sub_query, "NOT IN"))
+                doc_id =  query.limit(1).execute(cursor).fetchone().id
+            cursor.close()
+            conn.close()
+            return doc_id
 
         def __make_test_xml(self, doc_id):
             pattern = '<xxtest xmlns:cdr="{}"><a cdr:ref="{}">x</a></xxtest>'
@@ -867,7 +907,8 @@ if FULL:
             # pylint: disable-next=assignment-from-none
             rc = cdr.putLinkType(self.session, None, linktype, action, **opts)
             self.assertIsNone(rc)
-            cursor = db.connect(tier=self.TIER).cursor()
+            conn = db.connect(tier=self.TIER)
+            cursor = conn.cursor()
             doc_id = self.__get_term_doc_id(cursor, semantic_type=True)
             opts["link_validation"] = True
             opts["schema_validation"] = False
@@ -880,6 +921,8 @@ if FULL:
             result = cdr.valDoc(self.session, "xxtest", **opts).decode("utf-8")
             self.assertTrue("<Errors" in result)
             self.assertTrue("Failed link target rule" in result)
+            cursor.close()
+            conn.close()
 
         def test_51_linktypes___(self):
             types = cdr.getLinkTypes(self.session, tier=self.TIER)
@@ -957,7 +1000,8 @@ if FULL:
             query = db.Query("query_term", "doc_id").limit(1)
             query.where("path = '/Term/PreferredName'")
             query.where("value = 'bevacizumab'")
-            cursor = db.connect(tier=self.TIER).cursor()
+            conn = db.connect(tier=self.TIER)
+            cursor = conn.cursor()
             target = query.execute(cursor).fetchone().doc_id
             opts = dict(tier=self.TIER)
             args = self.session, "Summary", "Intervention", target
@@ -977,18 +1021,23 @@ if FULL:
                         "documents to document {} not permitted")
             with test(Exception, expected.format(cdr.normalize(target))):
                 cdr.check_proposed_link(*args, **opts)
+            cursor.close()
+            conn.close()
 
         def test_58_get_links___(self):
             query = db.Query("query_term", "doc_id").limit(1)
             query.where("path = '/Term/PreferredName'")
             query.where("value = 'bevacizumab'")
-            cursor = db.connect(tier=self.TIER).cursor()
+            conn = db.connect(tier=self.TIER)
+            cursor = conn.cursor()
             target = query.execute(cursor).fetchone().doc_id
             links = cdr.get_links(self.session, target, tier=self.TIER)
             self.assertTrue(len(links) >= 2)
             self.assertTrue("bevacizumab" in "".join(links).lower())
             self.assertTrue(links[0].startswith("Document "))
             self.assertTrue("links to this document" in links[-1])
+            cursor.close()
+            conn.close()
 
         def test_59_search_links(self):
             args = "guest", "Person", "PDQEditorialBoard"
@@ -1055,11 +1104,14 @@ if FULL:
         def test_64_reindex_doc_(self):
             query = db.Query("query_term_pub", "doc_id").limit(1)
             query.where("path LIKE '/Term%'")
-            cursor = db.connect(tier=self.TIER).cursor()
+            conn = db.connect(tier=self.TIER)
+            cursor = conn.cursor()
             doc_id = query.execute(cursor).fetchone().doc_id
             # pylint: disable-next=assignment-from-none
             result = cdr.reindex(self.session, doc_id, tier=self.TIER)
             self.assertIsNone(result)
+            cursor.close()
+            conn.close()
 
         def test_65_search______(self):
             opts = dict(doctypes=["PublishingSystem"], tier=self.TIER)
@@ -1138,11 +1190,14 @@ if FULL:
             cdr.log_client_event(self.session, description, tier=self.TIER)
             query = db.Query("client_log", "event_time", "event_desc")
             query.limit(1).order("event_time DESC")
-            cursor = db.connect(tier=self.TIER).cursor()
+            conn = db.connect(tier=self.TIER)
+            cursor = conn.cursor()
             row = query.execute(cursor).fetchone()
             self.assertEqual(description, row.event_desc)
             delta = datetime.datetime.now() - row.event_time
             self.assertTrue(abs(delta.total_seconds()) < 5)
+            cursor.close()
+            conn.close()
 
         def test_72_save_trcelog(self):
             opts = dict(tier=self.TIER)
@@ -1152,10 +1207,13 @@ if FULL:
             self.assertTrue(isinstance(log_id, int))
             query = db.Query("dll_trace_log", "cdr_user", "session_id")
             query.where(query.Condition("log_id", log_id))
-            cursor = db.connect(tier=self.TIER).cursor()
+            conn = db.connect(tier=self.TIER)
+            cursor = conn.cursor()
             row = query.execute(cursor).fetchone()
             self.assertEqual(row.cdr_user, "joe")
             self.assertEqual(row.session_id, self.session)
+            cursor.close()
+            conn.close()
 
     class _08ReportingTests_(Tests):
         def test_73_report______(self):

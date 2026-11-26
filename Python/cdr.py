@@ -4189,6 +4189,17 @@ class IdAndName:
         self.id = id
         self.name = name
 
+def _check_local_db_access():
+    """Returns True iff we can connect to the database locally."""
+    try:
+        # This isn't actually used to talk to the database. We're only
+        # trying to find out if we have local database access. If we
+        # don't we'll be using tunneling over HTTPS for CDR commands.
+        conn = cdrdb.connect(timeout=10)
+        conn.close()
+        return True
+    except Exception:
+        return False
 
 class _Control:
     """
@@ -4200,17 +4211,7 @@ class _Control:
     MAX_ID = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
     TIER = Tier()
     DUMP = os.environ.get("DUMP_REMOTE_CDR_EXCHANGE")
-
-    try:
-        # This isn't actually used to talk to the database. We're only
-        # trying to find out if we have local database access. If we
-        # don't we'll be using tunneling over HTTPS for CDR commands.
-        conn = cdrdb.connect(timeout=10)
-        HAVE_LOCAL_DB_ACCESS = True
-        conn.close()
-        del conn
-    except Exception:
-        HAVE_LOCAL_DB_ACCESS = False
+    HAVE_LOCAL_DB_ACCESS = _check_local_db_access()
 
     @classmethod
     def tunneling(cls, tier=None):
@@ -4634,7 +4635,7 @@ def exNormalize(id):
 # ======================================================================
 CBIIT_HOSTING = True
 BASEDIR = _Control.TIER.basedir
-FIX_PERMISSIONS = f"{BASEDIR}/Bin/fix-permissions.cmd".replace("/", "\\")
+FIX_PERMISSIONS = f"{BASEDIR}/Bin/fix-permissions"
 ETC = _Control.TIER.etc
 APPC = _Control.TIER.hosts["APPC"]
 with open(f"{BASEDIR}/etc/hostname") as fp:
@@ -4645,7 +4646,7 @@ OPERATOR = "NCIPDQoperator@mail.nih.gov"
 DOMAIN_NAME = FQDN.split(".", 1)[1]
 PUB_NAME = HOST_NAMES[0]
 URDATE = "2002-06-22"
-PYTHON = sys.executable
+PYTHON = "/home/bkline/.venvs/cdr/bin/python"
 SMTP_RELAY = "MAILFWD.NIH.GOV"
 DEFAULT_LOGDIR = f"{BASEDIR}/Log"
 DEFAULT_LOGFILE = f"{DEFAULT_LOGDIR}/debug.log"
@@ -4656,7 +4657,7 @@ CLIENT_FILES_DIR = f"{BASEDIR}/ClientFiles"
 MANIFEST_PATH = f"{CLIENT_FILES_DIR}/{MANIFEST_NAME}"
 SENDCMDS_TIMEOUT = 300
 SENDCMDS_SLEEP = 3
-PDQDTDPATH = f"{BASEDIR}/licensee".replace("/", os.path.sep)
+PDQDTDPATH = f"{BASEDIR}/Licensee".replace("/", os.path.sep)
 DEFAULT_DTD = f"{PDQDTDPATH}/pdqCG.dtd".replace("/", os.path.sep)
 NAMESPACE = "cips.nci.nih.gov/cdr"
 LOGGER = Logging.get_logger("cdr-client", level="debug")
@@ -5441,13 +5442,19 @@ class EmailMessage:
         self.__opts = opts
 
     def send(self):
-        """Use the NIH mail server to deliver the message"""
+        """Fake sendmail now that we no longer have access to NIH's server."""
 
+        import subprocess
+        msg = self.smtp_message.as_string()
+        opts = {
+            "input": msg,
+            "text": True,
+            "capture_output": True,
+            "shell": True,
+        }
+        sendmail = "/usr/local/bin/sendmail"
         try:
-            from smtplib import SMTP
-            with SMTP(SMTP_RELAY) as server:
-                args = self.sender, self.recips, self.smtp_message.as_string()
-                server.sendmail(*args)
+            proc = subprocess.run(sendmail, **opts)
         except Exception as e:
             LOGGER.exception("send_mail failure")
             raise Exception(f"send_mail: {e}")
@@ -6157,7 +6164,7 @@ def get_image(doc_id, **opts):
             ratio = 1.0 * image_width / image_height
             height = max_height
             width = int(round(height * ratio))
-        image = image.resize((width, height), Image.ANTIALIAS)
+        image = image.resize((width, height), Image.LANCZOS)
 
     # Apply sharpening if requested.
     if opts.get("sharpen"):

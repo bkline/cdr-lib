@@ -150,7 +150,7 @@ class BatchReport:
             path = "%s/%s" % (self.REPORTS_BASE, name)
             workbook.save(path)
         self.logger.info("Saved %s", path)
-        path = path.replace("/", "\\")
+        # path = path.replace("/", "\\")
         command = f"{cdr.FIX_PERMISSIONS} {path}"
         cdr.run_command(command)
         self.logger.info("Adjusted report permissions")
@@ -165,7 +165,7 @@ class BatchReport:
         if self.format == "html":
             return "%s/CdrReports/%s" % (base, name)
         else:
-            base += cdrcgi.BASE
+            base += cdrcgi.Controller.BASE
             return "%s/GetReportWorkbook.py?name=%s" % (base, name)
 
     def create_html_report(self):

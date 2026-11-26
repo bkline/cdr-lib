@@ -125,11 +125,11 @@ class Control:
         if self.job.subsystem.script:
             script = self.job.subsystem.script
             if not os.path.isabs(script):
-                script = "{}:/cdr/{}".format(self.tier.drive, script)
+                script = f"{self.tier.basedir}/{script}"
             if not os.path.isfile(script):
-                message = "Processing script {!r} not found".format(script)
+                message = f"Processing script {script!r} not found"
                 raise Exception(message)
-            command = "{} {:d}".format(script, self.job.id)
+            command = f"{script} {self.job.id:d}"
             if script.endswith(".py") and "python" not in command.lower():
                 command = " ".join([cdr.PYTHON, command])
             self.logger.info("Launching %s", command)
@@ -1861,7 +1861,7 @@ class Control:
                 raise Exception("Locked media not found")
             path = f"{cls.MEDIA}-{cls.STAMP}"
             shutil.copytree(cls.LOCK, path)
-            command = f"{cdr.BASEDIR}/Bin/fix-permissions.cmd {path}"
+            command = f"{cdr.BASEDIR}/Bin/fix-permissions {path}"
             opts = dict(merge_output=True)
             process = cdr.run_command(command.replace("/", "\\"), **opts)
             if process.returncode:
@@ -1949,7 +1949,7 @@ class Control:
             except Exception as e:
                 message = f"Unable to move {directory} to {cls.MEDIA}: {e}"
                 raise Exception(message)
-            command = f"{cdr.BASEDIR}/Bin/fix-permissions.cmd {cls.MEDIA}"
+            command = f"{cdr.BASEDIR}/Bin/fix-permissions {cls.MEDIA}"
             opts = dict(merge_output=True)
             process = cdr.run_command(command.replace("/", "\\"), **opts)
             if process.returncode:

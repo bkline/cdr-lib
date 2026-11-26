@@ -821,30 +821,30 @@ class Doc:
             # At this point we assume version is a string; normalize it.
             else:
                 try:
-                    version = version.lower()
+                    lowercase_version = version.lower()
                 except Exception:
                     raise Exception(f"invalid version {version!r}")
 
                 # Current is an alias for non-versioned copy.
-                if version in ("current", "none"):
+                if lowercase_version in ("current", "none"):
                     self._version = None
 
                 # We have properties for last (published) versions.
-                elif version in ("last", "lastversion"):
+                elif lowercase_version in ("last", "lastversion"):
                     version = self.last_version
                     if not version:
                         raise Exception(self.NOT_VERSIONED)
                     self._version = version
-                elif version.startswith("lastp"):
+                elif lowercase_version.startswith("lastp"):
                     version = self.last_publishable_version
                     if not version:
                         raise Exception(self.NO_PUBLISHABLE_VERSIONS)
                     self._version = version
-                elif version.startswith("lastv"):
+                elif lowercase_version.startswith("lastv"):
                     self._version = self.last_valid_version
 
                 # Version labels have never been used, but you never know!
-                elif version.startswith("label "):
+                elif lowercase_version.startswith("label "):
                     tokens = version.split(" ", 1)
                     if len(tokens) != 2:
                         error = "missing token for version specifier"
@@ -978,7 +978,7 @@ class Doc:
         insert = "INSERT INTO external_map ({}) VALUES ({})".format(*args)
         self.cursor.execute(insert, values)
         self.session.conn.commit()
-        self.cursor.execute("SELECT @@IDENTITY AS id")
+        self.cursor.execute("SELECT lastval() AS id")
         return self.cursor.fetchall()[0].id
 
     def add_error(self, message, location=None, **opts):
@@ -1152,9 +1152,7 @@ class Doc:
         except Exception:
             try:
                 self.session.logger.exception("Deletion failed")
-                self.cursor.execute("SELECT @@TRANCOUNT AS tc")
-                if self.cursor.fetchall()[0].tc:
-                    self.cursor.execute("ROLLBACK TRANSACTION")
+                self.cursor.rollback()
             except Exception:
                 pass
             raise
@@ -1296,13 +1294,16 @@ class Doc:
                     self.parent, self.child = parent, child
         tree = Tree()
         self.session.log(f"Doc.get_tree({self.id!r}, depth={depth!r})")
-        self.cursor.execute("{CALL cdr_get_term_tree (?,?)}", (self.id, depth))
+        self.cursor.execute("BEGIN")
+        sql = "SELECT cdr_get_term_tree(?, ?, 'c1', 'c2')"
+        self.cursor.execute(sql, (self.id, depth))
+        self.cursor.execute('FETCH ALL IN "c1"')
         for child, parent in self.cursor.fetchall():
             tree.relationships.append(Tree.Relationship(parent, child))
-        if not self.cursor.nextset():
-            raise Exception("Failure retrieving Term data")
+        self.cursor.execute('FETCH ALL IN "c2"')
         for term_id, term_name in self.cursor.fetchall():
             tree.names[term_id] = term_name
+        self.cursor.execute("COMMIT")
         return tree
 
     def label(self, label):
@@ -1570,9 +1571,7 @@ class Doc:
         except Exception:
             try:
                 self.session.logger.exception("Reindex failed")
-                self.cursor.execute("SELECT @@TRANCOUNT AS tc")
-                if self.cursor.fetchall()[0].tc:
-                    self.cursor.execute("ROLLBACK TRANSACTION")
+                self.cursor.rollback()
             except Exception:
                 pass
             raise
@@ -1619,9 +1618,7 @@ class Doc:
         except Exception:
             try:
                 self.session.logger.exception("Doc.save() failure")
-                self.cursor.execute("SELECT @@TRANCOUNT AS tc")
-                if self.cursor.fetchall()[0].tc:
-                    self.cursor.execute("ROLLBACK TRANSACTION")
+                self.cursor.rollback()
             except Exception:
                 pass
             raise
@@ -1684,9 +1681,7 @@ class Doc:
             except Exception:
                 try:
                     self.session.logger.exception("Doc.set_status() failure")
-                    self.cursor.execute("SELECT @@TRANCOUNT AS tc")
-                    if self.cursor.fetchall()[0].tc:
-                        self.cursor.execute("ROLLBACK TRANSACTION")
+                    self.cursor.rollback()
                 except Exception:
                     pass
                 raise
@@ -1810,18 +1805,14 @@ class Doc:
         try:
             self.__validate(**opts)
 
-            # If there are changes to the database; commit them.
-            self.cursor.execute("SELECT @@TRANCOUNT AS tc")
-            if self.cursor.fetchall()[0].tc:
-                self.session.conn.commit()
+            # If there are changes to the database, commit them.
+            self.session.conn.commit()
             elapsed = (datetime.datetime.now() - start).total_seconds()
             self.session.logger.info("validated doc in %f seconds", elapsed)
         except Exception:
             try:
                 self.session.logger.exception("Validation failed")
-                self.cursor.execute("SELECT @@TRANCOUNT AS tc")
-                if self.cursor.fetchall()[0].tc:
-                    self.cursor.execute("ROLLBACK TRANSACTION")
+                self.cursor.rollback()
             except Exception:
                 pass
             raise
@@ -2979,7 +2970,7 @@ class Doc:
         # If the document is new, get its ID and update the title (in
         # case the title filter uses the document ID).
         if not self.id:
-            self.cursor.execute("SELECT @@IDENTITY AS id")
+            self.cursor.execute("SELECT lastval()  AS id")
             self._id = int(self.cursor.fetchall()[0].id)
             title = self.__create_title()
             if title and title != fields["title"]:
@@ -3074,7 +3065,7 @@ class Doc:
         self.cursor.execute(insert, (bytearray(self.blob),))
 
         # Connect the document to the BLOB.
-        self.cursor.execute("SELECT @@IDENTITY AS blob_id")
+        self.cursor.execute("SELECT lastval() AS blob_id")
         blob_id = self.cursor.fetchall()[0].blob_id
         self.cursor.execute(dbu, (blob_id, self.id))
         return blob_id
@@ -5437,7 +5428,7 @@ class Doctype:
         self._schema_date = now
         if not self.id:
             self._created = now
-            self.cursor.execute("SELECT @@IDENTITY AS id")
+            self.cursor.execute("SELECT lastval() AS id")
             self._id = self.cursor.fetchall()[0].id
         self.session.conn.commit()
         self.session.logger.debug("committed doctype %s", self.id)
@@ -6816,9 +6807,7 @@ class LinkType:
         except Exception:
             try:
                 self.session.logger.exception("LinkType.save() failure")
-                self.cursor.execute("SELECT @@TRANCOUNT AS tc")
-                if self.cursor.fetchall()[0].tc:
-                    self.cursor.execute("ROLLBACK TRANSACTION")
+                self.cursor.rollback()
             except Exception:
                 pass
             raise
@@ -6845,9 +6834,7 @@ class LinkType:
         except Exception:
             try:
                 self.session.logger.exception("LinkType.delete() failure")
-                self.cursor.execute("SELECT @@TRANCOUNT AS tc")
-                if self.cursor.fetchall()[0].tc:
-                    self.cursor.execute("ROLLBACK TRANSACTION")
+                self.cursor.rollback()
             except Exception:
                 pass
             raise
@@ -6909,7 +6896,7 @@ class LinkType:
         if self.id:
             self.__drop_related_rows()
         else:
-            self.cursor.execute("SELECT @@IDENTITY as id")
+            self.cursor.execute("SELECT lastval() as id")
             self._id = self.cursor.fetchall()[0].id
 
         # Create the rows identifying which elements in which document
@@ -7909,10 +7896,8 @@ class FilterSet:
         try:
             return self.__delete()
         except Exception:
-            self.session.logger.exception("Validation failed")
-            self.cursor.execute("SELECT @@TRANCOUNT AS tc")
-            if self.cursor.fetchall()[0].tc:
-                self.cursor.execute("ROLLBACK TRANSACTION")
+            self.session.logger.exception("Delete failed")
+            self.cursor.rollback()
             raise
 
     def __delete(self):
@@ -7951,10 +7936,8 @@ class FilterSet:
         try:
             return self.__save()
         except Exception:
-            self.session.logger.exception("Validation failed")
-            self.cursor.execute("SELECT @@TRANCOUNT AS tc")
-            if self.cursor.fetchall()[0].tc:
-                self.cursor.execute("ROLLBACK TRANSACTION")
+            self.session.logger.exception("Save failed")
+            self.cursor.rollback()
             raise
 
     def __save(self):
@@ -8016,7 +7999,7 @@ class FilterSet:
             delete = "DELETE FROM filter_set_member WHERE filter_set = ?"
             self.cursor.execute(delete, (self.id,))
         else:
-            self.cursor.execute("SELECT @@IDENTITY AS id")
+            self.cursor.execute("SELECT lastval() AS id")
             self._id = self.cursor.fetchall()[0].id
 
         # Add the related rows for the set's members.

@@ -413,9 +413,7 @@ class Job:
             return job_id
         except Exception:
             self.session.logger.exception("Job creation failed")
-            self.session.cursor.execute("SELECT @@TRANCOUNT AS tc")
-            if self.session.cursor.fetchone().tc:
-                self.session.cursor.execute("ROLLBACK TRANSACTION")
+            self.session.cursor.rollback()
             raise
 
     # ------------------------------------------------------------------
@@ -450,7 +448,7 @@ class Job:
         args = ", ".join(names), ", ".join(["?"] * len(names))
         insert = "INSERT INTO pub_proc ({}) VALUES ({})".format(*args)
         self.cursor.execute(insert, values)
-        self.cursor.execute("SELECT @@IDENTITY AS id")
+        self.cursor.execute("SELECT lastval() AS id")
         job_id = self.cursor.fetchone().id
 
         # Update the `output_dir` column now that we have the new job ID.

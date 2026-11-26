@@ -55,7 +55,7 @@ for row in cursor.fetchall():
 cursor.execute("SELECT id, name FROM filter_set WHERE name LIKE 'Test%'")
 for row in cursor.fetchall():
     print(f"filter set {row.id} ({row.name}) still in database")
-cursor.execute("SELECT id, name FROM link_type WHERE name LIKE 'Test%'")
+cursor.execute("SELECT id, name FROM link_type WHERE name ILIKE '%Test%'")
 for row in cursor.fetchall():
     print(f"link type {row.id} ({row.name}) still in database")
 paths = "/Term/Gimte", "/XXX"

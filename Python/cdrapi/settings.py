@@ -11,10 +11,11 @@ The CDR current has four tiers:
 import datetime
 import logging
 import os
+import pathlib
 import re
-import subprocess
 import threading
 import time
+import urllib.request
 
 
 class Tier:
@@ -71,6 +72,23 @@ class Tier:
     def __str__(self):
         """Show the tier's name in string formatting."""
         return self.name
+
+    @property
+    def alive(self):
+        """Returns True if the tier exists and is responding."""
+
+        if not self.hosts:
+            return False
+        web_host = self.hosts.get("APPC")
+        if not web_host:
+            return False
+        url = f"https://{web_host}/cgi-bin/cdr/ping.py"
+        request = urllib.request.Request(url, method="HEAD")
+        try:
+            with urllib.request.urlopen(request, timeout=2.0) as response:
+                return response.status == 200
+        except (urllib.error.HTTPError, urllib.error.URLError):
+            return False
 
     @property
     def basedir(self):
@@ -408,9 +426,7 @@ class Tier:
             session.conn.commit()
         except Exception:
             session.logger.exception("settings.set_control() failure")
-            session.cursor.execute("SELECT @@TRANCOUNT AS tc")
-            if session.cursor.fetchone().tc:
-                session.cursor.execute("ROLLBACK TRANSACTION")
+            session.conn.rollback()
             raise
 
     @staticmethod
@@ -576,7 +592,7 @@ class Tier:
                             try:
                                 basedir = Tier().basedir
                             except Exception:
-                                basedir = "d:/cdr"
+                                basedir = "/usr/local/cdr"
                             path = f"{basedir}/Log/{name}"
                             with open(path, "a", encoding="utf-8") as fp:
                                 fp.write(f"{e}\n")
@@ -624,38 +640,7 @@ class Tier:
                     banner = f" Rolling over to new daily session log {path} "
                     banner = banner.center(120, "=")
                     fp.write(f"{banner}\n")
-                opts = dict(
-                    stderr=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stdin=subprocess.PIPE,
-                    shell=True,
-                )
-                path = path.replace("/", "\\")
-                command = f'icacls "{path}" /grant Everyone:(M)'
-                try:
-                    with subprocess.Popen(command, **opts) as stream:
-                        output, error = stream.communicate()
-                        code = stream.returncode
-                    if code:
-                        name = now.strftime("logger-%Y%m%d%H%M%S.err")
-                        errpath = f"d:/cdr/Log/{name}"
-                        with open(errpath, "a", encoding="utf-8") as fp:
-                            fp.write(f"{command!r} returned {code}\n")
-                            fp.write(f"command output: {output!r}\n")
-                            fp.write(f"error output: {error!r}\n")
-                except Exception as e:
-                    try:
-                        import traceback
-                        message = f"rolling logfile to {path!r}"
-                        name = now.strftime("logger-%Y%m%d%H%M%S.err")
-                        errpath = f"d:/cdr/Log/{name}"
-                        with open(errpath, "a", encoding="utf-8") as fp:
-                            fp.write(f"{message}\n")
-                            fp.write(f"command: {command!r}\n")
-                            fp.write(f"{e}\n")
-                            traceback.print_exc(None, fp)
-                    except Exception:
-                        pass
+                pathlib.Path(path).chmod(0o777)
 
             # Proceed with writing to the log file.
             Tier.ReleasingLogHandler.emit(self, record)

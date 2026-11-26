@@ -30,7 +30,7 @@ class Session:
       cache - session-specific cache of filtering objects
     """
 
-    INACTIVE = "DATEDIFF(hour, last_act, GETDATE()) > 24"
+    INACTIVE = "now() - last_act > interval '240 hours'"
     CONDITIONS = "ended IS NULL", "name <> 'guest'", INACTIVE
     CONDITIONS = " AND ".join(CONDITIONS)
     SELECT = "SELECT COUNT(*) FROM session WHERE {}".format(CONDITIONS)
@@ -132,6 +132,7 @@ class Session:
         update = "UPDATE session SET ended = GETDATE() WHERE id = ?"
         self.cursor.execute(update, (self.id,))
         self.conn.commit()
+        self.conn.close()
         self.active = False
         self.log("Session.logout({})".format(self.name))
 
@@ -438,7 +439,7 @@ class Session:
         insert = "INSERT INTO {} ({}) VALUES (GETDATE(), ?, ?, ?)"
         self.cursor.execute(insert.format(table, fields), values)
         self.conn.commit()
-        self.cursor.execute("SELECT @@IDENTITY AS id")
+        self.cursor.execute("SELECT lastval() AS id")
         return int(self.cursor.fetchall()[0].id)
 
     def __str__(self):
@@ -488,20 +489,17 @@ class Session:
         if not rows:
             raise Exception(f"Unknown or expired user: {user}")
         uid, hashedpw = rows[0]
-        if hashedpw is not None:
+        password = opts.get("password")
+        if password:
             hexhash = binascii.hexlify(hashedpw).upper()
             if not isinstance(hexhash, str):
                 hexhash = hexhash.decode("ascii")
-            if hexhash != Session.User.EMPTY_PW:
-                password = opts.get("password")
-                if not password:
-                    raise Exception("Missing password")
-                if isinstance(password, str):
-                    password = password.encode("utf-8")
-                submitted = hashlib.sha1(password).hexdigest().upper()
-                if hexhash != submitted:
-                    logger.warning("%s vs %s", hexhash, submitted)
-                    raise Exception("Invalid credentials")
+            if isinstance(password, str):
+                password = password.encode("utf-8")
+            submitted = hashlib.sha1(password).hexdigest().upper()
+            if hexhash != submitted:
+                logger.warning("%s vs %s", hexhash, submitted)
+                raise Exception("Invalid credentials")
         return cls.__create_session(conn, uid, **opts)
 
     @classmethod
@@ -531,7 +529,7 @@ class Session:
         cursor.execute(insert, (name, uid, opts.get("comment"), ip_address))
         conn.commit()
         session = Session(name, opts.get("tier"))
-        session.log("login({})".format(name))
+        session.log("create_session({})".format(name))
         return session
 
     class Action:
@@ -854,7 +852,7 @@ class Session:
                 raise Exception("Group name already exists")
             insert = "INSERT INTO grp(name, comment) VALUES(?, ?)"
             session.cursor.execute(insert, (self.name, self.comment))
-            session.cursor.execute("SELECT @@IDENTITY AS id")
+            session.cursor.execute("SELECT lastval() AS id")
             self._id = session.cursor.fetchall()[0].id
             self.save_users(session)
             self.save_actions(session)
@@ -886,8 +884,8 @@ class Session:
             cursor = session.cursor
             update = "UPDATE grp SET name = ?, comment = ? WHERE id = ?"
             cursor.execute(update, (name, self.comment, self.id))
-            cursor.execute("DELETE grp_usr WHERE grp = ?", (self.id,))
-            cursor.execute("DELETE grp_action WHERE grp = ?", (self.id,))
+            cursor.execute("DELETE FROM grp_usr WHERE grp = ?", (self.id,))
+            cursor.execute("DELETE FROM grp_action WHERE grp = ?", (self.id,))
             self.save_users(session)
             self.save_actions(session)
             session.conn.commit()
@@ -909,9 +907,9 @@ class Session:
                 raise Exception(message)
             session.log("Group.delete({!r})".format(self.name))
             cursor = session.cursor
-            cursor.execute("DELETE grp_usr WHERE grp = ?", (self.id,))
-            cursor.execute("DELETE grp_action WHERE grp = ?", (self.id,))
-            cursor.execute("DELETE grp WHERE id = ?", (self.id,))
+            cursor.execute("DELETE FROM grp_usr WHERE grp = ?", (self.id,))
+            cursor.execute("DELETE FROM grp_action WHERE grp = ?", (self.id,))
+            cursor.execute("DELETE FROM grp WHERE id = ?", (self.id,))
             session.conn.commit()
 
         def save_users(self, session):
@@ -991,7 +989,8 @@ class Session:
 
         # Used by 'network' accounts, which are authenticated outside
         # the CDR by the NIH Active Directory.
-        EMPTY_PW = hashlib.sha1(b"").hexdigest().upper()
+        # 2026-10-08: empty passwords no longer used.
+        # EMPTY_PW = hashlib.sha1(b"").hexdigest().upper()
 
         def __init__(self, session, **opts):
             """
@@ -1081,10 +1080,10 @@ class Session:
                     self._authmode = self.__opts["authmode"]
                 elif self.id:
                     lines = [
-                        "SELECT authmode = CASE",
+                        "SELECT CASE",
                         "WHEN hashedpw IS NULL THEN 'network'",
                         "WHEN hashedpw = HASHBYTES('SHA1', '') THEN 'network'",
-                        "ELSE 'local' END FROM usr WHERE id = ?"
+                        "ELSE 'local' END AS authmode FROM usr WHERE id = ?"
                     ]
                     self.session.cursor.execute(" ".join(lines), (self.id,))
                     rows = self.session.cursor.fetchall()
@@ -1267,9 +1266,7 @@ class Session:
                 self.session.conn.commit()
             except Exception:
                 self.session.logger.exception("User.save() failure")
-                self.session.cursor.execute("SELECT @@TRANCOUNT AS tc")
-                if self.session.cursor.fetchall()[0].tc:
-                    self.session.cursor.execute("ROLLBACK TRANSACTION")
+                self.session.cursor.rollback()
                 raise
 
         def __save(self, password):
@@ -1320,7 +1317,7 @@ class Session:
             self.session.logger.debug("sql=%s, values=%s", sql, values)
             self.session.cursor.execute(sql, tuple(values))
             if not self.id:
-                self.session.cursor.execute("SELECT @@IDENTITY AS id")
+                self.session.cursor.execute("SELECT lastval() AS id")
                 user_id = self.session.cursor.fetchall()[0].id
             insert = "INSERT INTO grp_usr(grp, usr) VALUES(?, ?)"
             groups = set()

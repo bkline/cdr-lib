@@ -2,12 +2,11 @@
 DB-SIG compliant module for CDR database access.
 """
 
+import gc
 import platform
 import unittest
 import pyodbc
 from cdrapi import settings
-import warnings
-warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 
 def connect(**opts):
@@ -23,6 +22,7 @@ def connect(**opts):
       autocommit - if True, don't wrap db writes in transactions
     """
 
+    gc.collect()
     tier = opts.get("tier") or settings.Tier()
     if isinstance(tier, bytes):
         tier = settings.Tier(tier.decode("utf-8"))
@@ -36,25 +36,21 @@ def connect(**opts):
     password = tier.password(user, Query.DB)
     if not password:
         raise Exception("user {!r} unknown on {!r}".format(user, tier.name))
-    server = opts.get("server") or f"{tier.sql_server},{tier.port(Query.DB)}"
-    parms = dict(
-        Driver="{ODBC Driver 17 for SQL Server}",
-        Server=server,
-        Database=opts.get("database", Query.DB),
-        Uid=user,
-        Pwd=password,
-        Timeout=timeout
-    )
-    if platform.system().lower() != "windows":
-        parms["Driver"] = "{ODBC Driver 18 for SQL Server}"
-        parms["Encrypt"] = "yes"
-        parms["TrustServerCertificate"] = "yes"
+    parms = {
+        "Driver": "{PostgreSQL Unicode}",
+        "Server": opts.get("server") or tier.sql_server,
+        "Port": tier.port(Query.DB),
+        "Database": opts.get("database", Query.DB),
+        "Uid": user.lower(),
+        "Pwd": password,
+        "BoolsAsChar": 0,
+    }
     conn_string = ";".join(["{}={}".format(*p) for p in parms.items()])
     if opts.get("debug"):
         print(conn_string)
-    opts = dict(timeout=timeout, autocommit=autocommit)
+    opts = {"timeout": timeout, "autocommit": autocommit}
     conn = pyodbc.connect(conn_string, **opts)
-    conn.timeout = timeout
+    conn.maxwrite = 1024 * 1024 * 1024
     return conn
 
 
@@ -84,7 +80,7 @@ class Query:
     PLACEHOLDER = "?"
     DEFAULT_TIMEOUT = 120
     CDRSQLACCOUNT = "cdrsqlaccount"
-    DB = "CDR"
+    DB = "cdr"
 
     def __init__(self, table, *columns):
         """
@@ -109,6 +105,7 @@ class Query:
         self._timeout = self.DEFAULT_TIMEOUT
         self._alias = None
         self._into = None
+        self._temp = False
         self._cursor = None
         self._limit = None
         self._unique = False
@@ -316,7 +313,7 @@ class Query:
         keyword = " " * self._indent + keyword
         return "%s %s" % (keyword[-self._indent:], rest)
 
-    def into(self, name):
+    def into(self, name, temp=False):
         """
         Specify name of table to be created by this query
 
@@ -324,6 +321,7 @@ class Query:
         a temporary table.
         """
         self._into = name
+        self._temp = temp
         self._str = None
         return self
 
@@ -354,15 +352,23 @@ class Query:
         if self._str:
             return self._str
 
-        # Start with a fresh paramater list.
+        # Start with a fresh paramater list and query parts.
         self._parms = []
+        query = []
+
+        # Handle selecting into another table first.
+        if self._into:
+            if self._temp:
+                query = [f"CREATE TEMP TABLE {self._into} AS"]
+            else:
+                query = [f"CREATE TABLE {self._into} AS"]
 
         # Start the select statement, and calculate needed left padding.
         select = "SELECT"
         if self._unique:
             select += " DISTINCT"
-        if self._limit is not None:
-            select += " TOP %d" % self._limit
+        # if self._limit is not None:
+        #    select += " TOP %d" % self._limit
         self._indent = len(select)
         pairs = (
             (self._order, "ORDER BY"),
@@ -374,11 +380,7 @@ class Query:
                 needed = len(keywords) - self._indent
                 if needed > 0:
                     self._indent += needed
-        query = [self._align(select, ", ".join(self._columns))]
-
-        # Add clause to store results in a new table if requested.
-        if self._into:
-            query.append(self._align("INTO", self._into))
+        query.append(self._align(select, ", ".join(self._columns)))
 
         # Is the base table itself a query?
         if isinstance(self._table, Query):
@@ -430,6 +432,10 @@ class Query:
         # Specify the sorting of the result set if requested.
         if self._order:
             query.append(self._align("ORDER BY", ", ".join(self._order)))
+
+        # Limit the number of rows if appropriate.
+        if self._limit is not None:
+            query.append(f"LIMIT {self._limit:d}")
 
         # Assemble everything and cache the results.
         self._str = "\n".join(query)
@@ -666,98 +672,99 @@ class QueryTests(unittest.TestCase):
         """
 
         self.c = connect(user="CdrGuest").cursor()
-        self.c.execute("CREATE TABLE #t1 (i INT, n VARCHAR(32))")
-        self.c.execute("CREATE TABLE #t2 (i INT, n VARCHAR(32))")
-        self.c.execute("INSERT INTO #t1 VALUES(42, 'Alan')")
-        self.c.execute("INSERT INTO #t1 VALUES(43, 'Bob')")
-        self.c.execute("INSERT INTO #t1 VALUES(44, 'Volker')")
-        self.c.execute("INSERT INTO #t1 VALUES(45, 'Elmer')")
-        self.c.execute("INSERT INTO #t2 VALUES(42, 'biology')")
-        self.c.execute("INSERT INTO #t2 VALUES(42, 'aviation')")
-        self.c.execute("INSERT INTO #t2 VALUES(42, 'history')")
-        self.c.execute("INSERT INTO #t2 VALUES(43, 'music')")
-        self.c.execute("INSERT INTO #t2 VALUES(43, 'cycling')")
-        self.c.execute("INSERT INTO #t2 VALUES(44, 'physics')")
-        self.c.execute("INSERT INTO #t2 VALUES(44, 'volleyball')")
-        self.c.execute("INSERT INTO #t2 VALUES(44, 'tennis')")
+        self.c.execute("CREATE TEMP TABLE t1 (i INT, n VARCHAR(32))")
+        self.c.execute("CREATE TEMP TABLE t2 (i INT, n VARCHAR(32))")
+        self.c.execute("INSERT INTO t1 VALUES(42, 'Alan')")
+        self.c.execute("INSERT INTO t1 VALUES(43, 'Bob')")
+        self.c.execute("INSERT INTO t1 VALUES(44, 'Volker')")
+        self.c.execute("INSERT INTO t1 VALUES(45, 'Elmer')")
+        self.c.execute("INSERT INTO t2 VALUES(42, 'biology')")
+        self.c.execute("INSERT INTO t2 VALUES(42, 'aviation')")
+        self.c.execute("INSERT INTO t2 VALUES(42, 'history')")
+        self.c.execute("INSERT INTO t2 VALUES(43, 'music')")
+        self.c.execute("INSERT INTO t2 VALUES(43, 'cycling')")
+        self.c.execute("INSERT INTO t2 VALUES(44, 'physics')")
+        self.c.execute("INSERT INTO t2 VALUES(44, 'volleyball')")
+        self.c.execute("INSERT INTO t2 VALUES(44, 'tennis')")
 
     def test_01_order_by_with_top(self):
-        q = self.Q("#t1", "i").limit(1).order("1 DESC")
+        q = self.Q("t1", "i").limit(1).order("1 DESC")
         r = self.V(q.execute(self.c, timeout=10).fetchall())
         self.assertTrue(r == [(45,)])
 
     def test_02_join_with_count(self):
-        q = self.Q("#t1", "COUNT(DISTINCT #t1.i)").join("#t2", "#t2.i = #t1.i")
+        q = self.Q("t1", "COUNT(DISTINCT t1.i)").join("t2", "t2.i = t1.i")
         r = self.V(q.execute(self.c).fetchall())
         self.assertTrue(r == [(3,)])
 
     def test_03_group_by_and_having(self):
-        q = self.Q("#t2", "i", "COUNT(*)").group("i").having("COUNT(*) > 2")
+        q = self.Q("t2", "i", "COUNT(*)").group("i").having("COUNT(*) > 2")
         r = {row[0] for row in q.execute(self.c).fetchall()}
         self.assertTrue(r == {42, 44})
 
     def test_04_left_outer_join_with_is_null(self):
-        q = self.Q("#t1 a", "a.i", "b.n").outer("#t2 b", "b.i = a.i")
+        q = self.Q("t1 a", "a.i", "b.n").outer("t2 b", "b.i = a.i")
         r = self.V(q.where("b.n IS NULL").execute(self.c).fetchall())
         self.assertTrue(r == [(45, None,)])
 
     def test_05_nested_ors_and_ands(self):
-        q = self.Q("#t1 a", "a.n").join("#t2 b", "b.i = a.i").unique()
+        q = self.Q("t1 a", "a.n").join("t2 b", "b.i = a.i").unique()
         q.where(self.Q.Or("a.n LIKE 'E%'", ("a.i < 44", "b.n LIKE '%o%'")))
         q.where("a.n <> 'Volker'")
+        q.log(label="test_05")
         r = self.V(q.execute(self.c).fetchall())
         self.assertTrue(r == [('Alan',)])
 
     def test_06_condition_object_with_placeholders(self):
         v = ('biology', 'physics')
-        q = self.Q("#t1 a", "a.n").join("#t2 b", "b.i = a.i").unique().order(1)
+        q = self.Q("t1 a", "a.n").join("t2 b", "b.i = a.i").unique().order(1)
         q.where(self.C("b.n", v, "IN"))
         q.timeout(5)
         r = [row[0] for row in q.execute(self.c).fetchall()]
         self.assertTrue(r == ['Alan', 'Volker'])
 
     def test_07_union(self):
-        q = self.Q("#t1", "n").where("i > 44")
-        q.union(self.Q("#t1", "n").where("i < 43"))
+        q = self.Q("t1", "n").where("i > 44")
+        q.union(self.Q("t1", "n").where("i < 43"))
         r = [r[0] for r in q.order(1).execute(self.c).fetchall()]
         self.assertTrue(r == ["Alan", "Elmer"])
 
     def test_08_into(self):
-        self.Q("#t1", "*").into("#t3").execute(self.c)
-        q = self.Q("#t3", "n").order(1)
+        self.Q("t1", "*").into("t3", temp=True).execute(self.c)
+        q = self.Q("t3", "n").order(1)
         r = [r[0] for r in q.execute(self.c).fetchall()]
         self.assertTrue(r == ["Alan", "Bob", "Elmer", "Volker"])
 
     def test_09_nested_query(self):
-        q = self.Q("#t1", "n")
-        q.where(self.C("i", self.Q("#t2", "i").unique(), "NOT IN"))
+        q = self.Q("t1", "n")
+        q.where(self.C("i", self.Q("t2", "i").unique(), "NOT IN"))
         r = self.V(q.execute(self.c).fetchall())
         self.assertTrue(r == [("Elmer",)])
 
     def test_10_dictionary_results(self):
         c = connect(user="CdrGuest").cursor()
-        c.execute("CREATE TABLE #t1 (i INT, n VARCHAR(32))")
-        c.execute("CREATE TABLE #t2 (i INT, n VARCHAR(32))")
-        c.execute("INSERT INTO #t1 VALUES(42, 'Alan')")
-        c.execute("INSERT INTO #t1 VALUES(43, 'Bob')")
-        c.execute("INSERT INTO #t1 VALUES(44, 'Volker')")
-        c.execute("INSERT INTO #t1 VALUES(45, 'Elmer')")
-        c.execute("INSERT INTO #t2 VALUES(42, 'biology')")
-        c.execute("INSERT INTO #t2 VALUES(42, 'aviation')")
-        c.execute("INSERT INTO #t2 VALUES(42, 'history')")
-        c.execute("INSERT INTO #t2 VALUES(43, 'music')")
-        c.execute("INSERT INTO #t2 VALUES(43, 'cycling')")
-        c.execute("INSERT INTO #t2 VALUES(44, 'physics')")
-        c.execute("INSERT INTO #t2 VALUES(44, 'volleyball')")
-        c.execute("INSERT INTO #t2 VALUES(44, 'tennis')")
-        q = self.Q("#t1", "n")
-        q.where(self.C("i", self.Q("#t2", "i").unique(), "NOT IN"))
+        c.execute("CREATE TEMP TABLE t1 (i INT, n VARCHAR(32))")
+        c.execute("CREATE TEMP TABLE t2 (i INT, n VARCHAR(32))")
+        c.execute("INSERT INTO t1 VALUES(42, 'Alan')")
+        c.execute("INSERT INTO t1 VALUES(43, 'Bob')")
+        c.execute("INSERT INTO t1 VALUES(44, 'Volker')")
+        c.execute("INSERT INTO t1 VALUES(45, 'Elmer')")
+        c.execute("INSERT INTO t2 VALUES(42, 'biology')")
+        c.execute("INSERT INTO t2 VALUES(42, 'aviation')")
+        c.execute("INSERT INTO t2 VALUES(42, 'history')")
+        c.execute("INSERT INTO t2 VALUES(43, 'music')")
+        c.execute("INSERT INTO t2 VALUES(43, 'cycling')")
+        c.execute("INSERT INTO t2 VALUES(44, 'physics')")
+        c.execute("INSERT INTO t2 VALUES(44, 'volleyball')")
+        c.execute("INSERT INTO t2 VALUES(44, 'tennis')")
+        q = self.Q("t1", "n")
+        q.where(self.C("i", self.Q("t2", "i").unique(), "NOT IN"))
         r = self.D(q.execute(c).fetchall(), c)
         self.assertTrue(r == [{"n": "Elmer"}])
 
     def test_11_union_with_virtual_queries(self):
-        q1 = self.Q("#t2", "n").limit(1).alias("q1").order("n")
-        q2 = self.Q("#t2", "n").limit(1).alias("q2").order("n DESC")
+        q1 = self.Q("t2", "n").limit(1).alias("q1").order("n")
+        q2 = self.Q("t2", "n").limit(1).alias("q2").order("n DESC")
         u = self.Q(q1, "*").union(self.Q(q2, "*"))
         r = [r[0] for r in u.execute(self.c).fetchall()]
         self.assertTrue(r == ["aviation", "volleyball"])

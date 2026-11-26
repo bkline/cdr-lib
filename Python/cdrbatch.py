@@ -131,6 +131,8 @@ def sendSignal(conn, jobId, newStatus, whoami):
              SET status = ?, status_dt = GETDATE()
            WHERE id = ?"""
         conn.cursor().execute(qry, (newStatus, jobId))
+        if not conn.autocommit:
+            conn.commit()
 
     except Exception as e:
         msg = "Unable to update job status: %s" % e
@@ -202,7 +204,7 @@ def getJobStatus(idStr=None, name=None, ageStr=None, status=None):
         if jobName:
             query.where(query.Condition("name", "%" + jobName + "%", "LIKE"))
         if jobAge:
-            query.where("started >= DATEADD(DAY, -%d, GETDATE())" % jobAge)
+            query.where(f"started >= now() - INTERVAL '{jobAge:d} days'")
         if jobStatus:
             if isinstance(jobStatus, str):
                 query.where(query.Condition("status", jobStatus))
@@ -598,11 +600,12 @@ class CdrBatch:
             self.fail("Database error queueing job: %s" % e)
 
         if not self.__conn.autocommit:
-            Controller.bail("autocommit has been turned off")
+            self.__conn.commit()
+            # Controller.bail("autocommit has been turned off")
 
         # Get the job id
         try:
-            self.__cursor.execute("SELECT @@IDENTITY")
+            self.__cursor.execute("SELECT lastval()")
             row = self.__cursor.fetchone()
             if not row:
                 self.fail("Unknown database error fetching job id")
@@ -636,6 +639,8 @@ class CdrBatch:
                     except Exception as e:
                         message = "Database error setting parameter %s=%s: %s"
                         self.fail(message % (key, val, e))
+            self.__conn.commit()
+        self.log(f"job {self.__jobId} queued")
 
     # ------------------------------------------------------------------
     # Fail a batch job
@@ -746,6 +751,7 @@ class CdrBatch:
               UPDATE batch_job
                  SET progress = ?, status_dt = GETDATE()
                WHERE id = ?""", (newMsg, self.__jobId))
+            self.__conn.commit()
         except Exception as e:
             self.fail("Unable to update progress message: %s" % e)
 

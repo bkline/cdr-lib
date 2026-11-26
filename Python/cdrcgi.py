@@ -748,7 +748,7 @@ class Controller:
         """Convert a date string to a `datetime.date` object.
 
         Changed requirements: might not be an ISO date any more, because
-        for some strange reasone, the USWDS project uses a non-standard
+        for some strange reason, the USWDS project uses a non-standard
         format.
 
         Pass:
@@ -2000,6 +2000,9 @@ class HTMLPage(FormFieldFactory):
             icon
                 favicon path (defaults: "/favicon.ico")
 
+            is_login_page
+                True if this is the page with the login form
+
             method
                 set to "get" to override default of "post")
 
@@ -2018,6 +2021,7 @@ class HTMLPage(FormFieldFactory):
 
         self.__title = title
         self.__opts = kwargs
+        self.is_login_page = False
 
     # ----------------------------------------------------------------
     # Instance methods.
@@ -2512,7 +2516,7 @@ class HTMLPage(FormFieldFactory):
     @cached_property
     def footer(self):
         """Links at the bottom of the page."""
-        return self.make_footer(self.session, self.user)
+        return self.make_footer(self.session, self.user, self.is_login_page)
 
     @cached_property
     def form(self):
@@ -2885,7 +2889,7 @@ class HTMLPage(FormFieldFactory):
             return load_json_file(fp)
 
     @classmethod
-    def make_footer(cls, session=None, user=None):
+    def make_footer(cls, session=None, user=None, is_login_page=False):
         """Pull this out so it can be used from elsewhere.
 
         Optional keyword argument:
@@ -2913,11 +2917,12 @@ class HTMLPage(FormFieldFactory):
             link_values.append(values)
         values = "Search", f"AdvancedSearch.py?{session_parm}", False
         link_values.append(values)
-        if session_name == "guest":
-            values = "Log In", "/"
-        else:
-            values = "Log Out", f"LogOut.py?{session_parm}"
-        link_values.append((*values, False))
+        if not is_login_page:
+            if session_name == "guest":
+                values = "Log In", "login.py"
+            else:
+                values = "Log Out", f"LogOut.py?{session_parm}"
+            link_values.append((*values, False))
         links = cls.B.UL(cls.B.CLASS("grid-row grid-gap"))
         for label, href, new_tab in link_values:
             link = cls.B.A(label, cls.B.CLASS(link_class), href=href)

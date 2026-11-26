@@ -402,13 +402,13 @@ class CdrRepublisher:
         # Create a temporary table with link pairs of interest (omitting
         # document types we don't send to Cancer.gov).
         self.__cursor.execute("""\
-            CREATE TABLE #links
+       CREATE TEMP TABLE temp_links
               (source_id INTEGER NOT NULL,
                target_id INTEGER NOT NULL,
              doc_version INTEGER NOT NULL)""")
         self.__conn.commit()
         self.__cursor.execute("""\
-                INSERT INTO #links
+                INSERT INTO temp_links
             SELECT DISTINCT ln.source_doc,
                             ln.target_doc,
                             MAX(v.num)
@@ -429,23 +429,24 @@ class CdrRepublisher:
                    GROUP BY ln.target_doc,
                             ln.source_doc""")
         if DEBUG:
-            self.__logger.info("republish(): populated #links table "
+            self.__logger.info("republish(): populated temp_links table "
                                "with %d rows in %.3f seconds",
                                self.__cursor.rowcount, time.time() - start)
 
         # Seed a second temporary table with documents we already have
         # in the set to be published.
         self.__cursor.execute("""\
-            CREATE TABLE #docs
+       CREATE TEMP TABLE temp_docs
                      (id INTEGER NOT NULL UNIQUE,
              doc_version INTEGER     NULL)""")
         self.__conn.commit()
         for docId in self.__docs:
-            self.__cursor.execute("INSERT INTO #docs (id) VALUES(?)", docId)
+            insert = "INSERT INTO temp_docs (id) VALUES(?)"
+            self.__cursor.execute(insert, docId)
         self.__conn.commit()
         if DEBUG:
-            self.__logger.info("republish(): added %d rows to #docs table; "
-                               "elapsed: %.3f seconds",
+            self.__logger.info("republish(): added %d rows to temp_docs "
+                               "table; elapsed: %.3f seconds",
                                len(self.__docs), time.time() - start)
 
         # Find linked documents to be added to the original set.
@@ -455,12 +456,13 @@ class CdrRepublisher:
                 passes += 1
                 sys.stderr.write("pass %d\n" % passes)
             self.__cursor.execute("""\
-                INSERT INTO #docs
+          CREATE TEMP TABLE temp_docs AS
             SELECT DISTINCT links.target_id, links.doc_version
-                       FROM #links links
-                       JOIN #docs docs
+                       FROM temp_links links
+                       JOIN temp_docs docs
                          ON docs.id = links.source_id
-                      WHERE links.target_id NOT IN (SELECT id FROM #docs)""")
+                      WHERE links.target_id NOT IN (SELECT id FROM temp_docs)
+            """)
             self.__conn.commit()
             if not self.__cursor.rowcount:
                 done = True
@@ -472,11 +474,11 @@ class CdrRepublisher:
         # Get the rows that were added to the table for linked documents.
         self.__cursor.execute("""\
             SELECT id, doc_version
-              FROM #docs
+              FROM temp_docs
              WHERE doc_version IS NOT NULL""")
         linkedDocs = self.__cursor.fetchall()
         if DEBUG:
-            self.__logger.info("republish(): added %d documents to #docs "
+            self.__logger.info("republish(): added %d documents to temp_docs "
                                "table; elapsed: %.3f seconds",
                                len(linkedDocs), time.time() - start)
 
@@ -513,21 +515,20 @@ class CdrRepublisher:
         # Get the latest push job id for each document on or after the
         # last successful full load.
         self.__cursor.execute("""\
-            CREATE TABLE #pub_docs
+       CREATE TEMP TABLE temp_pub_docs
                      (id INTEGER NOT NULL,
                  pub_job INTEGER NOT NULL)""")
         self.__conn.commit()
-        self.__cursor.execute("""\
-            INSERT INTO #pub_docs
+        subset = "Push_Documents_To_Cancer.Gov_Full-Load"
+        self.__cursor.execute(f"""\
+            INSERT INTO temp_pub_docs
                  SELECT d.doc_id, MAX(p.id)
                    FROM pub_proc_doc d
                    JOIN pub_proc p
                      ON p.id = d.pub_proc
                   WHERE	p.id >= (SELECT MAX(id)
                                    FROM pub_proc
-                                  WHERE pub_subset = 'Push_Documents_'
-                                                   + 'To_Cancer.Gov_'
-                                                   + 'Full-Load'
+                                  WHERE pub_subset = '{subset}'
                                     AND completed IS NOT NULL
                                     AND status = 'Success')
                     AND p.completed IS NOT NULL
@@ -540,7 +541,7 @@ class CdrRepublisher:
         # Get the ones for which the last action wasn't removal.
         self.__cursor.execute("""\
             SELECT p.id
-              FROM #pub_docs p
+              FROM temp_pub_docs p
               JOIN pub_proc_doc d
                 ON d.doc_id = p.id
                AND d.pub_proc = p.pub_job

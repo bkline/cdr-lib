@@ -1127,9 +1127,10 @@ class BoardMember(Section):
         # The only way to be sure the current term is the first term of
         # membership for this board is to make sure the invitation came
         # within the last half year.
+        six_months_ago = f"date_subtract('{control.start}', '6 months')"
         query.join("query_term i", "i.doc_id = d.id", i_node_loc)
-        query.where("i.path = '%s'" % self.INVITATION)
-        query.where("i.value >= DATEADD(MONTH, -6, '%s')" % control.start)
+        query.where(f"i.path = '{self.INVITATION}'")
+        query.where(f"i.value::timestamp >= {six_months_ago}")
 
         # Make sure the individual accepted the invitation.
         query.join("query_term r", "r.doc_id = d.id", r_node_loc)
@@ -1721,8 +1722,7 @@ class Control:
                  is to be compared to the date range
         """
 
-        range = "'%s' AND '%s 23:59:59'" % (self.start, self.end)
-        return "ISNULL(%s, 0) BETWEEN %s" % (col, range)
+        return f"{col} BETWEEN '{self.start}' AND '{self.end} 23:59:59'"
 
     @classmethod
     def caption(cls, label, **styles):

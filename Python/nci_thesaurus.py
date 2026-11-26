@@ -131,6 +131,7 @@ class EVS:
         concepts = []
         api = f"{self.BASE_URL}/search"
         while not done:
+            # logger.info("api=%s parms=%s", api, parms)
 
             # Don't give up right away when an error is encountered.
             tries = 5
@@ -171,7 +172,7 @@ class EVS:
     @property
     def cache_path(self):
         """Unique path to cached concepts (different value for each access)."""
-        return f"d:/tmp/evs-{uuid1()}.json"
+        return f"/tmp/evs-{uuid1()}.json"
 
     @cached_property
     def cursor(self):
